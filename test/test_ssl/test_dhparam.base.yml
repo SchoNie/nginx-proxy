@@ -2,6 +2,13 @@ networks:
   default:
     name: test_dhparam-net
 
+  # DHE cipher suites are no longer included in the default TLSRef policy.
+  # Explicitly enable DHE for DH parameter tests
+  # Retain an ECDHE cipher for fallback tests.
+configs:
+  dhparam-ciphers:
+    content: "ssl_ciphers 'ECDHE-RSA-AES256-GCM-SHA384:DHE-RSA-AES256-GCM-SHA384';"
+ 
 services:
   web5:
     image: web
@@ -34,6 +41,9 @@ services:
     volumes: &vols-common
       - &docker-sock /var/run/docker.sock:/tmp/docker.sock:ro
       - &nginx-certs ./certs:/etc/nginx/certs:ro
+    configs: &dhparam-config
+      - source: dhparam-ciphers
+        target: /etc/nginx/vhost.d/default
 
   with_alternative_group:
     container_name: dh-env
@@ -42,6 +52,7 @@ services:
       - *default-host
     image: *img-nginxproxy
     volumes: *vols-common
+    configs: *dhparam-config
 
   with_invalid_group:
     container_name: invalid-group-1024
@@ -50,6 +61,7 @@ services:
       - *default-host
     image: *img-nginxproxy
     volumes: *vols-common
+    configs: *dhparam-config
 
   with_custom_file:
     container_name: dh-file
@@ -59,6 +71,7 @@ services:
       - *docker-sock
       - *nginx-certs
       - ../../app/dhparam/ffdhe3072.pem:/etc/nginx/dhparam/dhparam.pem:ro
+    configs: *dhparam-config
 
   with_skip:
     container_name: dh-skip
@@ -67,6 +80,7 @@ services:
       - *default-host
     image: *img-nginxproxy
     volumes: *vols-common
+    configs: *dhparam-config
 
   with_skip_backward:
     container_name: dh-skip-backward
@@ -75,3 +89,4 @@ services:
       - *default-host
     image: *img-nginxproxy
     volumes: *vols-common
+    configs: *dhparam-config
