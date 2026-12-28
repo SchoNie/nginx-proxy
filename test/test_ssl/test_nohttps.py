@@ -16,6 +16,7 @@ def test_https_is_disabled(docker_compose, nginxproxy):
 def test_http_acme_challenge_does_not_work(docker_compose, nginxproxy, acme_challenge_path):
     r = nginxproxy.get(
         f"http://web.nginx-proxy.tld/{acme_challenge_path}",
-        allow_redirects=False
+        allow_redirects=False,
+        retry_until=(404,)
     )
     assert r.status_code == 404

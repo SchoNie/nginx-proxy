@@ -89,7 +89,9 @@ class NginxProxyAdapter(requests.adapters.HTTPAdapter):
 class RequestsForDocker:
     """
     Proxy for calling methods of the requests module.
-    When an HTTP response failed due to HTTP Error 404 or 502, retry a few times.
+    By default, retry HTTP responses with status codes 404 or 502.
+    Pass retry=False to make a single request, or retry_until=(404,) to retry
+    until an expected status code is received (up to 30 attempts).
     Provides method `get_conf` to extract the nginx-proxy configuration content.
     """
     def __init__(self):
@@ -125,47 +127,44 @@ class RequestsForDocker:
         nginx_proxy_container = self.get_nginx_proxy_container()
         return container_ip(nginx_proxy_container)
 
+    def _request(self, method, *args, retry=True, retry_until=None, **kwargs) -> Response:
+        with ipv6(kwargs.pop("ipv6", False)):
+            request = getattr(self.session, method)
+
+            if retry:
+                def should_retry(response):
+                    if retry_until is not None:
+                        return response.status_code not in retry_until
+
+                    return response.status_code in (404, 502)
+
+                request = backoff.on_predicate(
+                    backoff.constant,
+                    should_retry,
+                    interval=.3,
+                    max_tries=30,
+                    jitter=None,
+                )(request)
+
+            return request(*args, **kwargs)
+
     def get(self, *args, **kwargs) -> Response:
-        with ipv6(kwargs.pop('ipv6', False)):
-            @backoff.on_predicate(backoff.constant, lambda r: r.status_code in (404, 502), interval=.3, max_tries=30, jitter=None)
-            def _get(*_args, **_kwargs):
-                return self.session.get(*_args, **_kwargs)
-            return _get(*args, **kwargs)
+        return self._request("get", *args, **kwargs)
 
     def post(self, *args, **kwargs) -> Response:
-        with ipv6(kwargs.pop('ipv6', False)):
-            @backoff.on_predicate(backoff.constant, lambda r: r.status_code in (404, 502), interval=.3, max_tries=30, jitter=None)
-            def _post(*_args, **_kwargs):
-                return self.session.post(*_args, **_kwargs)
-            return _post(*args, **kwargs)
+        return self._request("post", *args, **kwargs)
 
     def put(self, *args, **kwargs) -> Response:
-        with ipv6(kwargs.pop('ipv6', False)):
-            @backoff.on_predicate(backoff.constant, lambda r: r.status_code in (404, 502), interval=.3, max_tries=30, jitter=None)
-            def _put(*_args, **_kwargs):
-                return self.session.put(*_args, **_kwargs)
-            return _put(*args, **kwargs)
+        return self._request("put", *args, **kwargs)
 
     def head(self, *args, **kwargs) -> Response:
-        with ipv6(kwargs.pop('ipv6', False)):
-            @backoff.on_predicate(backoff.constant, lambda r: r.status_code in (404, 502), interval=.3, max_tries=30, jitter=None)
-            def _head(*_args, **_kwargs):
-                return self.session.head(*_args, **_kwargs)
-            return _head(*args, **kwargs)
+        return self._request("head", *args, **kwargs)
 
     def delete(self, *args, **kwargs) -> Response:
-        with ipv6(kwargs.pop('ipv6', False)):
-            @backoff.on_predicate(backoff.constant, lambda r: r.status_code in (404, 502), interval=.3, max_tries=30, jitter=None)
-            def _delete(*_args, **_kwargs):
-                return self.session.delete(*_args, **_kwargs)
-            return _delete(*args, **kwargs)
+        return self._request("delete", *args, **kwargs)
 
     def options(self, *args, **kwargs) -> Response:
-        with ipv6(kwargs.pop('ipv6', False)):
-            @backoff.on_predicate(backoff.constant, lambda r: r.status_code in (404, 502), interval=.3, max_tries=30, jitter=None)
-            def _options(*_args, **_kwargs):
-                return self.session.options(*_args, **_kwargs)
-            return _options(*args, **kwargs)
+        return self._request("options", *args, **kwargs)
 
     def __getattr__(self, name):
         return getattr(requests, name)
@@ -467,7 +466,7 @@ def connect_to_network(network: Network) -> Optional[Network]:
         # figure out our container networks
         my_networks = list(my_container.attrs["NetworkSettings"]["Networks"].keys())
 
-        # If the pytest container is using host networking, it cannot connect to container networks (not required with host network) 
+        # If the pytest container is using host networking, it cannot connect to container networks (not required with host network)
         if 'host' in my_networks:
             return None
 
@@ -640,8 +639,10 @@ def nginxproxy() -> Iterator[RequestsForDocker]:
 
     r = nginxproxy.get("https://foo.com")
 
-    The difference is that in case an HTTP requests has status code 404 or 502 (which mostly
-    indicates that nginx has just reloaded), we retry up to 30 times the query.
+    By default, retry requests that return status code 404 or 502 (which can
+    indicate that nginx has just reloaded), up to 30 attempts. Pass retry=False
+    to disable retries, or retry_until=(404,) to stop retrying as soon as one of
+    the specified status codes is received.
 
     Also, the nginxproxy methods accept an additional keyword parameter: `ipv6` which forces requests
     made against containers to use the containers IPv6 address when set to `True`. If IPv6 is not

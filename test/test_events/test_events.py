@@ -74,7 +74,7 @@ def test_new_container_is_detected_vpath(web2, nginxproxy):
     r = nginxproxy.get("http://nginx-proxy/web2/port")
     assert r.status_code == 200
     assert "answer from port 82\n" == r.text
-    r = nginxproxy.get("http://nginx-proxy/port")
+    r = nginxproxy.get("http://nginx-proxy/port", retry_until=(404, 503))
     assert r.status_code in [404, 503]
 
     web2.remove(force=True)
@@ -89,7 +89,7 @@ def test_docker_network_events_are_detected(web1, docker_compose, nginxproxy):
 
     docker_compose.networks.get("test_events-net").disconnect(web1)
     sleep(1)
-    r = nginxproxy.get("http://web1.nginx-proxy/port")
+    r = nginxproxy.get("http://web1.nginx-proxy/port", retry_until=(502,))
     assert r.status_code == 502
 
     docker_compose.networks.get("test_events-net").connect(web1)
