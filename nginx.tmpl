@@ -813,7 +813,7 @@ proxy_set_header Proxy "";
     {{- /* Get ssl_verify_client defined by containers w/ the same vhost, falling back to "on" */}}
     {{- $ssl_verify_client := groupByLabel $vhost_containers "com.github.nginx-proxy.nginx-proxy.ssl_verify_client" | keys | first | default "on" }}
 
-    {{- /* Get the HSTS defined by containers w/ the same vhost, falling back to "max-age=31536000". */}}
+    {{- /* Get the HSTS defined by containers w/ the same vhost, falling back to "max-age=63072000". */}}
     {{- $hsts := groupByKeys $vhost_containers "Env.HSTS" | first | default $globals.config.hsts }}
 
     {{- /* Get the VIRTUAL_ROOT By containers w/ use fastcgi root */}}
