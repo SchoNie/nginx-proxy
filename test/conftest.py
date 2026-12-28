@@ -388,23 +388,92 @@ def docker_compose_down(compose_files: List[str], project_name: str):
     __prepare_and_execute_compose_cmd(compose_files, project_name, cmd="down --volumes")
 
 
-def wait_for_nginxproxy_to_be_ready():
+def wait_for_nginxproxy_to_be_ready(project_name=None, timeout=30.0, interval=0.1):
+    """Wait for Docker-gen and NGINX workers to settle without probing any vhost.
+
+    This is a startup synchronization check, not an upstream health check.
     """
-    Wait for logs of running containers started from image nginxproxy/nginx-proxy:test and/or
-    nginxproxy/nginx-proxy:test-dockergen to contain the substring "Watching docker events"
-    """
-    nginx_proxy_containers = docker_client.containers.list(filters={"status": "running", "ancestor": "nginxproxy/nginx-proxy:test"})
-    docker_gen_containers = docker_client.containers.list(filters={"status": "running", "ancestor": "nginxproxy/nginx-proxy:test-dockergen"})
+    filters = {"status": "running"}
+    if project_name is not None:
+        filters["label"] = f"com.docker.compose.project={project_name}"
 
-    containers = nginx_proxy_containers + docker_gen_containers
+    def running(image):
+        return docker_client.containers.list(filters={**filters, "ancestor": image})
 
-    for container in containers:
-        logging.debug(f"waiting for container {container.name} to be ready")
-        for line in container.logs(stream=True):
-            if b"Watching docker events" in line:
-                logging.debug(f"{container.name} ready")
-                break
+    proxies = running("nginxproxy/nginx-proxy:test")
+    generators = running("nginxproxy/nginx-proxy:test-dockergen")
+    nginx = proxies + (running("nginx:latest") if generators else [])
+    nginx = list({container.id: container for container in nginx}.values())
+    generators = list({container.id: container for container in proxies + generators}.values())
+    if not generators and not nginx:
+        return
 
+    started = time.monotonic()
+    deadline = started + timeout
+    previous = None
+    stable_since = None
+    # Require a brief unchanged observation, rather than always waiting 3s.
+    settle = 0.25
+    last_reason = "waiting for initial startup"
+
+    while True:
+        snapshot = []
+        pending = []
+
+        for container in generators:
+            lines = container.logs(timestamps=True).splitlines()
+            watching = False
+            event_pending = False
+            activity = []
+            for line in lines:
+                if b"Watching docker events" in line:
+                    watching = True
+                    activity.append(line)
+                elif b"Received event" in line:
+                    event_pending = True
+                    activity.append(line)
+                elif (b"Generated " in line or
+                      (b"Contents of " in line and b"did not change" in line)):
+                    event_pending = False
+                    activity.append(line)
+                elif b"Running 'nginx -s reload'" in line or b"Sending signal" in line:
+                    activity.append(line)
+            if not watching or event_pending:
+                pending.append(f"{container.name}: Docker-gen not settled")
+            snapshot.append((container.id, tuple(activity)))
+
+        for container in nginx:
+            # Docker top uses the daemon host's ps, so this also works with
+            # Alpine images without procps installed inside the container.
+            processes = container.top(ps_args="-eo pid,args").get("Processes", [])
+            workers = tuple(sorted(
+                row[0] for row in processes
+                if row[-1].strip().startswith("nginx: worker process")
+                and "shutting down" not in row[-1]
+            ))
+            if not workers:
+                pending.append(f"{container.name}: no active NGINX workers")
+            snapshot.append((container.id, workers))
+
+        now = time.monotonic()
+        if pending:
+            last_reason = "; ".join(pending)
+            previous = stable_since = None
+        elif os.environ.get("PYTEST_DISABLE_STARTUP_PROBES") == "1":
+            # Benchmark the old compatibility delay without changing the suite.
+            time.sleep(3)
+            return
+        elif snapshot != previous:
+            previous = snapshot
+            stable_since = now
+            last_reason = "waiting for Docker-gen and worker PIDs to stabilize"
+        elif now - stable_since >= settle:
+            logging.info("NGINX readiness for %s: %.3fs", project_name, now - started)
+            return
+
+        if now >= deadline:
+            raise RuntimeError(f"NGINX startup timed out for {project_name}: {last_reason}")
+        time.sleep(min(interval, deadline - now))
 
 @pytest.fixture
 def docker_compose_files(request: FixtureRequest) -> List[str]:
@@ -559,8 +628,7 @@ class DockerComposer(contextlib.AbstractContextManager):
         try:
             docker_compose_up(docker_compose_files, project_name)
             self._networks = connect_to_all_networks()
-            wait_for_nginxproxy_to_be_ready()
-            time.sleep(3)  # give time to containers to be ready
+            wait_for_nginxproxy_to_be_ready(project_name)
 
         except KeyboardInterrupt:
             logging.warning("KeyboardInterrupt detected! Force cleanup...")
@@ -574,10 +642,10 @@ class DockerComposer(contextlib.AbstractContextManager):
             pytest.fail(f"Docker Compose setup failed due to Docker API error: {e.explanation}")
 
         except RuntimeError as e:
-            logging.error(f"RuntimeEror encountered in: {project_name}")
+            logging.error(f"RuntimeError encountered in: {project_name}")
             logging.debug(f"Full error message: {str(e)}")
             self._down()  # Ensure proper cleanup even on failure
-            pytest.fail(f"Docker Compose setup failed due to RuntimeError in: {project_name}")
+            pytest.fail(f"Docker Compose setup failed in {project_name}: {e}")
 
 
 ###############################################################################
