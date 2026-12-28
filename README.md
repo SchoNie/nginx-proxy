@@ -54,14 +54,14 @@ Provided your DNS is setup to resolve `foo.bar.com` to the host running nginx-pr
 
 The containers being proxied must :
 
-- [expose](https://docs.docker.com/engine/reference/run/#expose-incoming-ports) the port to be proxied, either by using the `EXPOSE` directive in their `Dockerfile` or by using the `--expose` flag to `docker run` or `docker create`.
+- [expose](https://docs.docker.com/engine/containers/run/#exposed-ports) the port to be proxied, either by using the `EXPOSE` directive in their `Dockerfile` or by using the `--expose` flag to `docker run` or `docker create`.
 - share at least one Docker network with the nginx-proxy container: by default, if you don't pass the `--net` flag when your nginx-proxy container is created, it will only be attached to the default bridge network. This means that it will not be able to connect to containers on networks other than bridge.
 
 Note: providing a port number in `VIRTUAL_HOST` isn't supported, please see [virtual ports](https://github.com/nginx-proxy/nginx-proxy/tree/main/docs#virtual-ports) or [custom external HTTP/HTTPS ports](https://github.com/nginx-proxy/nginx-proxy/tree/main/docs#custom-external-httphttps-ports) depending on what you want to achieve.
 
 ### Image variants
 
-The nginx-proxy images are available in two flavors.
+The nginx-proxy images are available in three variants.
 
 #### Debian based version
 
@@ -81,7 +81,7 @@ docker pull nginxproxy/nginx-proxy:1.11-alpine
 
 #### Dockergen version (`-dockergen` suffix)
 
-This image is meant to be used in a [separate containers](https://github.com/nginx-proxy/nginx-proxy/blob/main/docs/README.md#separate-containers) setup with the official [nginx](https://registry.hub.docker.com/_/nginx/) image.
+This image is meant to be used in a [separate containers](https://github.com/nginx-proxy/nginx-proxy/blob/main/docs/README.md#separate-containers) setup with the official [nginx](https://hub.docker.com/_/nginx/) image.
 
 ```shell
 docker pull nginxproxy/nginx-proxy:1.11-dockergen
