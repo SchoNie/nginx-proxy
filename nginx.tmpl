@@ -27,7 +27,7 @@
 {{- $_ := set $config "ssl_policy" ($globals.Env.SSL_POLICY | default "TLSRef-Intermediate") }}
 {{- $_ := set $config "enable_ocsp_stapling" ($globals.Env.ENABLE_OCSP_STAPLING | default "false") }}
 {{- $_ := set $config "enable_debug_endpoint" ($globals.Env.DEBUG_ENDPOINT | default "false") }}
-{{- $_ := set $config "hsts" ($globals.Env.HSTS | default "max-age=31536000") }}
+{{- $_ := set $config "hsts" ($globals.Env.HSTS | default "max-age=63072000") }}
 {{- $_ := set $config "acme_http_challenge" ($globals.Env.ACME_HTTP_CHALLENGE_LOCATION | default "true") }}
 {{- $_ := set $config "acme_http_challenge_accept_unknown_host" ($globals.Env.ACME_HTTP_CHALLENGE_ACCEPT_UNKNOWN_HOST | default "false" | parseBool) }}
 {{- $_ := set $config "enable_http2" ($globals.Env.ENABLE_HTTP2 | default "true") }}
