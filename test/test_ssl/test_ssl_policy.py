@@ -1,6 +1,7 @@
 import re
 import socket
 import ssl
+from pathlib import Path
 
 import pytest
 
@@ -61,7 +62,7 @@ POLICIES = {
 }
 
 
-@pytest.fixture(params=[
+@pytest.fixture(scope="module", params=[
     (None, "TLSRef-Modern"),
     ("TLSRef-Modern", "Mozilla-Intermediate"),
     ("Mozilla-Modern", "TLSRef-Intermediate"),
@@ -72,20 +73,26 @@ POLICIES = {
     "default", "tlsref-modern", "mozilla-modern",
     "tlsref-intermediate", "mozilla-intermediate", "mozilla-old",
 ])
-def ssl_policy(request, monkeypatch):
+def ssl_policy(request):
     global_policy, vhost_policy = request.param
-    if global_policy is None:
-        monkeypatch.delenv("SSL_POLICY", raising=False)
-    else:
-        monkeypatch.setenv("SSL_POLICY", global_policy)
-    monkeypatch.setenv("TEST_VHOST_SSL_POLICY", vhost_policy)
-    return global_policy or "TLSRef-Intermediate", vhost_policy
+
+    # Keep these variables set for the whole policy group, including Compose
+    # teardown. A module-scoped MonkeyPatch avoids ScopeMismatch with pytest's
+    # built-in function-scoped monkeypatch fixture.
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        if global_policy is None:
+            monkeypatch.delenv("SSL_POLICY", raising=False)
+        else:
+            monkeypatch.setenv("SSL_POLICY", global_policy)
+        monkeypatch.setenv("TEST_VHOST_SSL_POLICY", vhost_policy)
+        monkeypatch.setenv("PYTEST_MODULE_PATH", Path(__file__).parent.as_posix())
+        yield global_policy or "TLSRef-Intermediate", vhost_policy
 
 
-@pytest.fixture
-def docker_composer(ssl_policy, monkeypatch):
-    # The standard module-scoped composer reuses the same Compose files.
-    # Start a fresh proxy for each policy so environment changes take effect.
+@pytest.fixture(scope="module")
+def docker_composer(ssl_policy):
+    # Reuse the same proxy for all assertions in one policy group. The
+    # parametrized ssl_policy fixture recreates this composer between groups.
     # This also isolates Mozilla-Old, which lowers the HTTP-context policy.
     with DockerComposer() as composer:
         yield composer
@@ -131,69 +138,140 @@ def negotiate_tls(hostname, version, ca_root_certificate, ciphers=None):
             return tls.version(), tls.cipher()[0]
 
 
-def test_ssl_policy(docker_compose, nginxproxy, ca_root_certificate, ssl_policy):
-    global_policy, vhost_policy = ssl_policy
-    inherited = "inherited.nginx-proxy.tld"
-    overridden = "overridden.nginx-proxy.tld"
+INHERITED_HOST = "inherited.nginx-proxy.tld"
+OVERRIDDEN_HOST = "overridden.nginx-proxy.tld"
 
-    # Check that both the default and explicit policy names are resolved.
-    for hostname, policy in ((inherited, ""), (overridden, vhost_policy)):
-        r = nginxproxy.get(f"https://{hostname}/nginx-proxy-debug", timeout=10)
-        assert r.status_code == 200
-        assert r.json()["global"]["ssl_policy"] == global_policy
-        assert r.json()["vhost"]["ssl_policy"] == policy
 
-    # Assert on the rendered NGINX configuration, not the template source.
-    config = nginxproxy.get_conf().decode()
-    assert policy_directives(config.split("\nserver {", 1)[0]) == POLICIES[global_policy]
-    assert policy_directives(https_server(config, inherited)) == {}
-    assert policy_directives(https_server(config, overridden)) == POLICIES[vhost_policy]
+@pytest.fixture(params=[
+    (INHERITED_HOST, 81),
+    (OVERRIDDEN_HOST, 82),
+], ids=["inherited", "overridden"])
+def vhost(request):
+    return request.param
 
-    # Validate that the proxy can serve HTTPS, and that all policies retain
-    # the new two-year default HSTS header.
-    for hostname, port in ((inherited, 81), (overridden, 82)):
-        r = nginxproxy.get(f"https://{hostname}/port", timeout=10)
-        assert r.status_code == 200
-        assert r.text == f"answer from port {port}\n"
-        assert r.headers["Strict-Transport-Security"] == "max-age=63072000"
-        version, _ = negotiate_tls(hostname, ssl.TLSVersion.TLSv1_3, ca_root_certificate)
-        assert version == "TLSv1.3"
 
-    # ssl_protocols can be taken from the default server before SNI selection.
-    # Test protocol acceptance/rejection against the inherited global policy.
+@pytest.fixture
+def debug_response(docker_compose, nginxproxy, vhost):
+    hostname, _ = vhost
+    return nginxproxy.get(f"https://{hostname}/nginx-proxy-debug", timeout=10)
+
+
+@pytest.fixture
+def https_response(docker_compose, nginxproxy, vhost):
+    hostname, _ = vhost
+    return nginxproxy.get(f"https://{hostname}/port", timeout=10)
+
+
+@pytest.fixture
+def generated_config(docker_compose, nginxproxy):
+    return nginxproxy.get_conf().decode()
+
+
+# Policy resolution: three independent checks for each virtual host.
+def test_debug_endpoint_status(debug_response):
+    assert debug_response.status_code == 200
+
+
+def test_debug_global_policy(debug_response, ssl_policy):
+    global_policy, _ = ssl_policy
+    assert debug_response.json()["global"]["ssl_policy"] == global_policy
+
+
+def test_debug_vhost_policy(debug_response, ssl_policy, vhost):
+    _, vhost_policy = ssl_policy
+    hostname, _ = vhost
+    expected = "" if hostname == INHERITED_HOST else vhost_policy
+    assert debug_response.json()["vhost"]["ssl_policy"] == expected
+
+
+# Compare the actual rendered NGINX configuration, not the template source.
+def test_global_ssl_directives(generated_config, ssl_policy):
+    global_policy, _ = ssl_policy
+    assert policy_directives(generated_config.split("\nserver {", 1)[0]) == POLICIES[global_policy]
+
+
+def test_inherited_ssl_directives(generated_config):
+    assert policy_directives(https_server(generated_config, INHERITED_HOST)) == {}
+
+
+def test_overridden_ssl_directives(generated_config, ssl_policy):
+    _, vhost_policy = ssl_policy
+    assert policy_directives(https_server(generated_config, OVERRIDDEN_HOST)) == POLICIES[vhost_policy]
+
+
+# HTTPS routing and HSTS: independent checks for each virtual host.
+def test_https_status(https_response):
+    assert https_response.status_code == 200
+
+
+def test_https_response_body(https_response, vhost):
+    _, port = vhost
+    assert https_response.text == f"answer from port {port}\n"
+
+
+def test_hsts_default(https_response):
+    assert https_response.headers["Strict-Transport-Security"] == "max-age=63072000"
+
+
+# TLS 1.3 must work on both inherited and explicitly overridden virtual hosts.
+def test_tls13(docker_compose, vhost, ca_root_certificate):
+    hostname, _ = vhost
+    version, _ = negotiate_tls(hostname, ssl.TLSVersion.TLSv1_3, ca_root_certificate)
+    assert version == "TLSv1.3"
+
+
+# ssl_protocols can be taken from the default server before SNI selection.
+# Test protocol acceptance/rejection against the inherited global policy.
+def test_tls12(docker_compose, ca_root_certificate, ssl_policy):
+    global_policy, _ = ssl_policy
     if POLICIES[global_policy] == MODERN:
         with pytest.raises(ssl.SSLError, match="TLSV1_ALERT_PROTOCOL_VERSION"):
-            negotiate_tls(inherited, ssl.TLSVersion.TLSv1_2, ca_root_certificate)
+            negotiate_tls(INHERITED_HOST, ssl.TLSVersion.TLSv1_2, ca_root_certificate)
     else:
         expected = "ECDHE-RSA-AES128-GCM-SHA256"
         assert negotiate_tls(
-            inherited, ssl.TLSVersion.TLSv1_2, ca_root_certificate, expected
+            INHERITED_HOST, ssl.TLSVersion.TLSv1_2, ca_root_certificate, expected
         ) == ("TLSv1.2", expected)
 
-    # A legacy RSA/CBC cipher is permitted only by the Old policy.
+
+# A legacy RSA/CBC cipher is permitted only by the Old policy.
+def test_tls12_legacy_cipher(docker_compose, ca_root_certificate, ssl_policy):
+    global_policy, _ = ssl_policy
+    if POLICIES[global_policy] == MODERN:
+        pytest.skip("TLS 1.2 is not enabled for Modern policies")
+
     if POLICIES[global_policy] == INTERMEDIATE:
         with pytest.raises(ssl.SSLError, match="SSLV3_ALERT_HANDSHAKE_FAILURE"):
             negotiate_tls(
-                inherited, ssl.TLSVersion.TLSv1_2, ca_root_certificate,
+                INHERITED_HOST, ssl.TLSVersion.TLSv1_2, ca_root_certificate,
                 "AES128-SHA:@SECLEVEL=0",
             )
-    elif POLICIES[global_policy] == OLD:
+    else:
         assert negotiate_tls(
-            inherited, ssl.TLSVersion.TLSv1_2, ca_root_certificate,
+            INHERITED_HOST, ssl.TLSVersion.TLSv1_2, ca_root_certificate,
             "AES128-SHA:@SECLEVEL=0",
         ) == ("TLSv1.2", "AES128-SHA")
 
-    # Verify the legacy protocol behavior whenever the client's OpenSSL
-    # provides the relevant protocol. The config above is always checked.
-    for version, supported in (
-        (ssl.TLSVersion.TLSv1, ssl.HAS_TLSv1),
-        (ssl.TLSVersion.TLSv1_1, ssl.HAS_TLSv1_1),
-    ):
-        if not supported:
-            continue
-        if POLICIES[global_policy] == OLD:
-            negotiated, _ = negotiate_tls(inherited, version, ca_root_certificate)
-            assert negotiated == version.name.replace("_", ".")
-        else:
-            with pytest.raises(ssl.SSLError, match="TLSV1_ALERT_PROTOCOL_VERSION"):
-                negotiate_tls(inherited, version, ca_root_certificate)
+
+# Report legacy protocol checks separately; unsupported clients are skipped.
+@pytest.mark.parametrize("version, expected_version", [
+    pytest.param(
+        ssl.TLSVersion.TLSv1, "TLSv1", id="tls1.0",
+        marks=pytest.mark.skipif(not ssl.HAS_TLSv1, reason="Client does not support TLS 1.0"),
+    ),
+    pytest.param(
+        ssl.TLSVersion.TLSv1_1, "TLSv1.1", id="tls1.1",
+        marks=pytest.mark.skipif(not ssl.HAS_TLSv1_1, reason="Client does not support TLS 1.1"),
+    ),
+])
+@pytest.mark.filterwarnings(
+    r"ignore:ssl\.TLSVersion\.TLSv1(?:_1)? is deprecated:DeprecationWarning"
+)
+def test_legacy_tls_protocol(docker_compose, ca_root_certificate, ssl_policy, version, expected_version):
+    global_policy, _ = ssl_policy
+    if POLICIES[global_policy] == OLD:
+        negotiated, _ = negotiate_tls(INHERITED_HOST, version, ca_root_certificate)
+        assert negotiated == expected_version
+    else:
+        with pytest.raises(ssl.SSLError, match="TLSV1_ALERT_PROTOCOL_VERSION"):
+            negotiate_tls(INHERITED_HOST, version, ca_root_certificate)
