@@ -1,0 +1,23 @@
+services:
+  nginx-proxy:
+    environment:
+      # Pass through the policy selected by pytest; unset for the default case.
+      - SSL_POLICY
+      - DEBUG_ENDPOINT=true
+
+  inherited:
+    image: web
+    expose:
+      - "81"
+    environment:
+      WEB_PORTS: "81"
+      VIRTUAL_HOST: "inherited.nginx-proxy.tld"
+
+  overridden:
+    image: web
+    expose:
+      - "82"
+    environment:
+      WEB_PORTS: "82"
+      VIRTUAL_HOST: "overridden.nginx-proxy.tld"
+      SSL_POLICY: "${TEST_VHOST_SSL_POLICY}"
