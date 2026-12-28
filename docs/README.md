@@ -569,6 +569,9 @@ By default, nginx-proxy does not handle ACME HTTP Challenges for unknown virtual
 
 ### Diffie-Hellman Groups
 
+> [!NOTE]
+> The TLSRef Modern, TLSRef Intermediate, and Mozilla Old policies no longer include DHE-based cipher suites. Custom Diffie-Hellman parameters only affect SSL policies or custom configurations that explicitly enable DHE-based cipher suites.
+
 [RFC7919 groups](https://datatracker.ietf.org/doc/html/rfc7919#appendix-A) with key lengths of 2048, 3072, and 4096 bits are [provided by `nginx-proxy`](https://github.com/nginx-proxy/nginx-proxy/dhparam). The ENV `DHPARAM_BITS` can be set to `2048` or `3072` to change from the default 4096-bit key. The DH key file will be located in the container at `/etc/nginx/dhparam/dhparam.pem`. Mounting a different `dhparam.pem` file at that location will override the RFC7919 key.
 
 To use custom `dhparam.pem` files per-virtual-host, the files should be named after the virtual host with a `dhparam` suffix and `.pem` extension. For example, a container with `VIRTUAL_HOST=foo.bar.com` should have a `foo.bar.com.dhparam.pem` file in the `/etc/nginx/certs` directory.
@@ -605,9 +608,11 @@ When OCSP Stapling is enabled for a virtual host, `nginx-proxy` looks for a PEM 
 
 ### How SSL Support Works
 
-The default SSL cipher configuration is based on the [Mozilla intermediate profile](https://wiki.mozilla.org/Security/Server_Side_TLS#Intermediate_compatibility_.28recommended.29) version 5.0 which should provide compatibility with clients back to Firefox 27, Android 4.4.2, Chrome 31, Edge, IE 11 on Windows 7, Java 8u31, OpenSSL 1.0.1, Opera 20, and Safari 9. Note that the DES-based TLS ciphers were removed for security. The configuration also enables HSTS, PFS, OCSP stapling and SSL session caches. Currently TLS 1.2 and 1.3 are supported.
+The default SSL cipher configuration is based on the [TLSRef Intermediate profile](https://docs.tlsref.org/server-side-tls) version 6.0, which should provide compatibility with clients back to Firefox 31.3.0, Android 4.4.2, Chrome 49, Edge 15 (Windows 10), IE 11 (Windows 10), Java 8u161, OpenSSL 1.0.1l, Opera 20, and Safari 9. DHE-based TLS cipher suites have been removed in accordance with the updated security guidelines. The configuration enables HSTS, PFS, and SSL session caching, with optional OCSP stapling. Currently TLS 1.2 and 1.3 are supported.
 
-If you don't require backward compatibility, you can use the [Mozilla modern profile](https://wiki.mozilla.org/Security/Server_Side_TLS#Modern_compatibility) profile instead by including the environment variable `SSL_POLICY=Mozilla-Modern` to the nginx-proxy container or to your container. This profile is compatible with clients back to Firefox 63, Android 10.0, Chrome 70, Edge 75, Java 11, OpenSSL 1.1.1, Opera 57, and Safari 12.1.
+If you don't require backward compatibility with older TLS clients, you can use the [TLSRef Modern profile](https://docs.tlsref.org/server-side-tls) version 6.0 instead by including the environment variable `SSL_POLICY=TLSRef-Modern` on the nginx-proxy container or on your container. This profile supports TLS 1.3 only and is compatible with clients back to Firefox 63, Android 10.0, Chrome 70, Edge 75, Java 11, OpenSSL 1.1.1, Opera 57, and Safari 12.1.
+
+The previous policy names `Mozilla-Intermediate` and `Mozilla-Modern` remain available as backward-compatible aliases for `TLSRef-Intermediate` and `TLSRef-Modern`, respectively.
 
 > [!NOTE]
 > This profile is **not** compatible with any version of Internet Explorer.
@@ -615,23 +620,25 @@ If you don't require backward compatibility, you can use the [Mozilla modern pro
 Complete list of policies available through the `SSL_POLICY` environment variable, including the [AWS ELB Security Policies](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/create-https-listener.html#describe-ssl-policies) and [AWS Classic ELB security policies](https://docs.aws.amazon.com/fr_fr/elasticloadbalancing/latest/classic/elb-security-policy-table.html):
 
 <details>
-  <summary>Mozilla policies</summary>
+  <summary>TLSRef policies</summary>
   <ul>
     <li>
-      <a href="https://wiki.mozilla.org/Security/Server_Side_TLS#Modern_compatibility" target="_blank">
-        <code>Mozilla-Modern</code>
+      <a href="https://docs.tlsref.org/server-side-tls#modern-compatibility" target="_blank">
+        <code>TLSRef-Modern</code>
       </a>
+      (TLSRef 6.0, alias: <code>Mozilla-Modern</code>)
     </li>
     <li>
-      <a href="https://wiki.mozilla.org/Security/Server_Side_TLS#Intermediate_compatibility_.28recommended.29" target="_blank">
-        <code>Mozilla-Intermediate</code>
+      <a href="https://docs.tlsref.org/server-side-tls#intermediate-compatibility" target="_blank">
+        <code>TLSRef-Intermediate</code>
       </a>
+      (TLSRef 6.0, alias: <code>Mozilla-Intermediate</code>)
     </li>
     <li>
-      <a href="https://wiki.mozilla.org/Security/Server_Side_TLS#Old_backward_compatibility" target="_blank">
+      <a href="https://ssl-config.mozilla.org/guidelines/5.8.json" target="_blank">
         <code>Mozilla-Old</code>
       </a>
-      (this policy should use a 1024 bits DH key for compatibility but this container provides a 4096 bits key. The <a href="#diffie-hellman-groups">Diffie-Hellman Groups</a> section details different methods of bypassing this, either globally or per virtual-host.)
+      (Mozilla 5.8, legacy compatibility only)
     </li>
   </ul>
 </details>
@@ -1466,7 +1473,7 @@ Configuration available either on the nginx-proxy container, or the docker-gen c
 | [`PREFER_IPV6_NETWORK`](#ipv6-docker-networks) | `false` |
 | [`RESOLVERS`](#custom-dns-resolvers) | no default value |
 | [`SHA1_UPSTREAM_NAME`](#unhashed-vs-sha1-upstream-names) | `false` |
-| [`SSL_POLICY`](#how-ssl-support-works) | `Mozilla-Intermediate` |
+| [`SSL_POLICY`](#how-ssl-support-works) | `TLSRef-Intermediate` |
 | [`TRUST_DEFAULT_CERT`](#default-and-missing-certificate) | `true` |
 | [`TRUST_DOWNSTREAM_PROXY`](#trusting-downstream-proxy-headers) | `true` |
 
@@ -1650,7 +1657,7 @@ curl -s -H "Host: test.nginx-proxy.tld" localhost/nginx-proxy-debug | jq
     "nginx_proxy_version": "1.11.0",
     "resolvers": "127.0.0.11",
     "sha1_upstream_name": false,
-    "ssl_policy": "Mozilla-Intermediate",
+    "ssl_policy": "TLSRef-Intermediate",
     "trust_downstream_proxy": true
   },
   "request": {
